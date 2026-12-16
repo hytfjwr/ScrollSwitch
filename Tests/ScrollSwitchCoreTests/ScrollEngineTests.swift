@@ -13,12 +13,19 @@ final class FakeTap: ScrollEventTapping {
     var installResult = true
     /// Whether `reenable()` brings an installed tap back to enabled.
     var reenableSucceeds = true
+    /// Times `install()` found an existing disabled port and rebuilt it, like the real tap.
+    private(set) var rebuildCount = 0
     private(set) var installCount = 0
     private(set) var reenableCount = 0
     private(set) var uninstallCount = 0
 
     func install() -> Bool {
         installCount += 1
+        if isInstalled {
+            if isEnabled { return true }
+            rebuildCount += 1
+            isInstalled = false
+        }
         guard installResult else { return false }
         isInstalled = true
         isEnabled = true
@@ -44,6 +51,15 @@ final class FakePermission: PermissionChecking {
     init(granted: Bool) { self.granted = granted }
     func isGranted() -> Bool { granted }
     func request() { requestCount += 1 }
+}
+
+/// Returns the given answers in order, then repeats the last one.
+@MainActor
+final class SequencedPermission: PermissionChecking {
+    private var answers: [Bool]
+    init(_ answers: [Bool]) { self.answers = answers }
+    func isGranted() -> Bool { answers.count > 1 ? answers.removeFirst() : answers[0] }
+    func request() {}
 }
 
 @MainActor
@@ -283,5 +299,154 @@ final class FakePermission: PermissionChecking {
         engine.apply(again)
         #expect(tap.settings == again)
         #expect(engine.state == .running)
+    }
+
+    @Test func tapDisabledNotificationIsIgnoredOutsideRunning() {
+        // disabled
+        let engine = makeEngine()
+        var off = ScrollSettings.defaults
+        off.isEnabled = false
+        engine.apply(off)
+        expectIgnoresNotification(engine, state: .disabled)
+
+        // waitingForPermission
+        let waitingTap = FakeTap()
+        permission.granted = false
+        let waiting = ScrollEngine(tap: waitingTap, permission: permission, pollInterval: 3600, now: { 100 })
+        waiting.apply(.defaults)
+        expectIgnoresNotification(waiting, tap: waitingTap, state: .waitingForPermission)
+
+        // failed
+        let failedTap = FakeTap()
+        failedTap.installResult = false
+        permission.granted = true
+        let failed = ScrollEngine(tap: failedTap, permission: permission, pollInterval: 3600, now: { 100 })
+        failed.apply(.defaults)
+        expectIgnoresNotification(failed, tap: failedTap, state: .failed)
+    }
+
+    private func expectIgnoresNotification(_ engine: ScrollEngine, tap target: FakeTap? = nil, state: ScrollEngine.State) {
+        let tap = target ?? self.tap
+        let counts = (tap.installCount, tap.reenableCount, tap.uninstallCount)
+        tap.onDisabled?()
+        engine.handleTapDisabled()
+        #expect(engine.state == state)
+        #expect(tap.installCount == counts.0)
+        #expect(tap.reenableCount == counts.1)
+        #expect(tap.uninstallCount == counts.2)
+    }
+
+    @Test func requestPermissionWhileRunningDoesNothingEvenIfTapIsDead() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        tap.isEnabled = false
+        let installs = tap.installCount
+
+        engine.requestPermission()
+        #expect(engine.state == .running)
+        #expect(permission.requestCount == 0)
+        #expect(tap.installCount == installs)
+        #expect(tap.rebuildCount == 0)
+
+        engine.refresh()
+        #expect(tap.reenableCount == 1)
+        #expect(engine.state == .running)
+    }
+
+    @Test func refreshChecksPermissionOnceAndSkipsBudgetWhenRevoked() {
+        let sequenced = SequencedPermission([true, false, true])
+        let engine = ScrollEngine(tap: tap, permission: sequenced, pollInterval: 3600, now: { 100 })
+        engine.apply(.defaults)
+        #expect(engine.state == .running)
+
+        engine.refresh()
+        #expect(engine.state == .waitingForPermission)
+        #expect(tap.reenableCount == 0)
+        #expect(engine.isPolling)
+
+        engine.refresh()
+        #expect(engine.state == .running)
+
+        // The full budget is still available.
+        for _ in 0..<5 { engine.handleTapDisabled() }
+        #expect(engine.state == .running)
+        #expect(tap.reenableCount == 5)
+        engine.handleTapDisabled()
+        #expect(engine.state == .failed)
+    }
+
+    @Test func enteringWaitingUninstallsTap() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        let before = tap.uninstallCount
+        permission.granted = false
+        engine.refresh()
+        #expect(engine.state == .waitingForPermission)
+        #expect(tap.uninstallCount == before + 1)
+        #expect(!tap.isInstalled)
+
+        // Also when waiting is entered from the start.
+        let freshTap = FakeTap()
+        let fresh = ScrollEngine(tap: freshTap, permission: permission, pollInterval: 3600, now: { 100 })
+        fresh.apply(.defaults)
+        #expect(fresh.state == .waitingForPermission)
+        #expect(freshTap.uninstallCount >= 1)
+        #expect(!freshTap.isInstalled)
+    }
+
+    @Test func shutdownStopsEverythingAndIsIdempotent() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        engine.shutdown()
+        #expect(engine.state == .disabled)
+        #expect(!tap.isInstalled)
+        #expect(!engine.isPolling)
+
+        engine.shutdown()
+        #expect(engine.state == .disabled)
+        #expect(!tap.isInstalled)
+        #expect(!engine.isPolling)
+    }
+
+    @Test func shutdownWhileWaitingStopsPolling() {
+        permission.granted = false
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        #expect(engine.isPolling)
+        engine.shutdown()
+        #expect(engine.state == .disabled)
+        #expect(!engine.isPolling)
+    }
+
+    @Test func failureReasonTracksCause() {
+        tap.installResult = false
+        let engine = makeEngine()
+        #expect(engine.failureReason == nil)
+        engine.apply(.defaults)
+        #expect(engine.state == .failed)
+        #expect(engine.failureReason == .tapUnavailable)
+
+        tap.installResult = true
+        engine.restart()
+        #expect(engine.state == .running)
+        #expect(engine.failureReason == nil)
+
+        for _ in 0..<6 { engine.handleTapDisabled() }
+        #expect(engine.state == .failed)
+        #expect(engine.failureReason == .repeatedInterruptions)
+
+        engine.restart()
+        #expect(engine.state == .running)
+        #expect(engine.failureReason == nil)
+    }
+
+    @Test func failedReinstallReportsTapUnavailable() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        tap.reenableSucceeds = false
+        tap.isEnabled = false
+        tap.installResult = false
+        engine.handleTapDisabled()
+        #expect(engine.failureReason == .tapUnavailable)
     }
 }

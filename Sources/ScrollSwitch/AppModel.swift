@@ -14,6 +14,7 @@ final class AppModel {
 
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     @ObservationIgnored private let logger = Logger(
         subsystem: "io.github.hytfjwr.ScrollSwitch",
         category: "app"
@@ -41,6 +42,16 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refresh()
+            }
+        }
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.engine.shutdown()
             }
         }
     }

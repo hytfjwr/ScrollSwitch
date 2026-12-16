@@ -68,7 +68,11 @@ struct MenuContent: View {
         case .running: "Status: Active"
         case .disabled: "Status: Off"
         case .waitingForPermission: "Status: Permission required"
-        case .failed: "Status: Stopped after repeated interruptions"
+        case .failed:
+            switch model.engine.failureReason {
+            case .repeatedInterruptions: "Status: Stopped after repeated interruptions"
+            case .tapUnavailable, nil: "Status: Could not start"
+            }
         }
     }
 

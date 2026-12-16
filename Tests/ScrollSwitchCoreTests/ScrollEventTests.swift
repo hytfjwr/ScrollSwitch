@@ -83,6 +83,36 @@ import CoreGraphics
     }
 }
 
+@Suite struct ScrollEventTapTests {
+    @Test func subscribesToScrollWheelOnly() {
+        #expect(ScrollEventTap.eventMask == 1 << CGEventType.scrollWheel.rawValue)
+    }
+}
+
+@Suite struct ScrollEventInverterLimitTests {
+    @Test func normalValuesReturnTrue() {
+        let event = TestEvents.scroll(units: .line, wheel1: 3, wheel2: -2)
+        #expect(ScrollEventInverter.invert(event))
+    }
+
+    private static let extremes: [(CGEventField, Int64)] = [
+        (.scrollWheelEventDeltaAxis1, -32768),
+        (.scrollWheelEventDeltaAxis2, -32768),
+        (.scrollWheelEventPointDeltaAxis1, Int64(Int32.min)),
+        (.scrollWheelEventPointDeltaAxis2, Int64(Int32.min)),
+    ]
+
+    @Test(arguments: extremes)
+    func unrepresentableValueLeavesEventUnchanged(field: CGEventField, value: Int64) {
+        let event = TestEvents.scroll(units: .pixel, wheel1: 4, wheel2: -5)
+        event.setIntegerValueField(field, value: value)
+        let before = ScrollDeltas(event)
+
+        #expect(!ScrollEventInverter.invert(event))
+        #expect(ScrollDeltas(event) == before)
+    }
+}
+
 @Suite struct ScrollEventProcessorTests {
     // Synthetic events report isDirectionInvertedFromDevice == false, so systemNatural is false.
     private func settings(enabled: Bool = true, trackpad: Bool = true, mouse: Bool = false) -> ScrollSettings {

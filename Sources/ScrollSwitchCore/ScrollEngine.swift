@@ -12,7 +12,16 @@ public final class ScrollEngine {
         case failed
     }
 
+    public enum FailureReason: Equatable, Sendable {
+        /// The tap could not be created or enabled even though permission is granted.
+        case tapUnavailable
+        /// The system kept disabling the tap until the re-enable budget ran out.
+        case repeatedInterruptions
+    }
+
     public private(set) var state: State = .disabled
+    /// Non-nil only while `state == .failed`.
+    public private(set) var failureReason: FailureReason?
     public private(set) var isPolling: Bool = false
 
     @ObservationIgnored private let tap: any ScrollEventTapping
@@ -54,7 +63,7 @@ public final class ScrollEngine {
     }
 
     public func requestPermission() {
-        guard settings.isEnabled else { return }
+        guard settings.isEnabled, state == .waitingForPermission else { return }
         permission.request()
         startIfPossible()
     }
@@ -66,12 +75,21 @@ public final class ScrollEngine {
         startIfPossible()
     }
 
+    /// Stops the tap and polling. Safe to call more than once.
+    public func shutdown() {
+        tap.uninstall()
+        stopPolling()
+        transition(to: .disabled)
+    }
+
     /// Call on wake from sleep and when the menu opens.
     public func refresh() {
         switch state {
         case .running:
-            if !permission.isGranted() || !tap.isEnabled {
-                handleTapDisabled()
+            if !permission.isGranted() {
+                waitForPermission()
+            } else if !tap.isEnabled {
+                recover()
             }
         case .waitingForPermission:
             startIfPossible()
@@ -81,13 +99,18 @@ public final class ScrollEngine {
     }
 
     func handleTapDisabled() {
-        guard permission.isGranted() else {
-            tap.uninstall()
+        guard settings.isEnabled, state == .running else { return }
+        if permission.isGranted() {
+            recover()
+        } else {
             waitForPermission()
-            return
         }
+    }
+
+    /// Permission must already be confirmed by the caller.
+    private func recover() {
         guard recovery.shouldReenable(at: now()) else {
-            fail()
+            fail(.repeatedInterruptions)
             return
         }
         tap.reenable()
@@ -96,7 +119,7 @@ public final class ScrollEngine {
         if !tap.isEnabled {
             tap.uninstall()
             if !tap.install() {
-                fail()
+                fail(.tapUnavailable)
             }
         }
     }
@@ -112,17 +135,19 @@ public final class ScrollEngine {
             stopPolling()
             transition(to: .running)
         } else {
-            fail()
+            fail(.tapUnavailable)
         }
     }
 
-    private func fail() {
+    private func fail(_ reason: FailureReason) {
         tap.uninstall()
         stopPolling()
         transition(to: .failed)
+        failureReason = reason
     }
 
     private func waitForPermission() {
+        tap.uninstall()
         transition(to: .waitingForPermission)
         startPolling()
     }
@@ -153,6 +178,7 @@ public final class ScrollEngine {
 
     private func transition(to newState: State) {
         guard newState != state else { return }
+        if newState != .failed { failureReason = nil }
         logger.info("state \(String(describing: self.state), privacy: .public) -> \(String(describing: newState), privacy: .public)")
         state = newState
     }

@@ -37,6 +37,12 @@ public final class ScrollEventTap: ScrollEventTapping {
     private var source: CFRunLoopSource?
     /// Holds one retain on the context for as long as the port can call back.
     private var context: Unmanaged<TapContext>?
+    private var disabledNotificationPending = false
+    /// Bumped on uninstall so a notification scheduled for an older port is dropped.
+    private var generation = 0
+
+    /// Scroll-wheel events only; nothing else is subscribed.
+    public nonisolated static let eventMask: CGEventMask = 1 << CGEventType.scrollWheel.rawValue
 
     public init() {}
 
@@ -46,15 +52,17 @@ public final class ScrollEventTap: ScrollEventTapping {
     }
 
     public func install() -> Bool {
-        if port != nil { return true }
+        if port != nil {
+            if isEnabled { return true }
+            uninstall()
+        }
 
         let context = Unmanaged.passRetained(TapContext(tap: self))
-        let mask: CGEventMask = 1 << CGEventType.scrollWheel.rawValue
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: mask,
+            eventsOfInterest: Self.eventMask,
             callback: scrollTapCallback,
             userInfo: context.toOpaque()
         ) else {
@@ -99,14 +107,30 @@ public final class ScrollEventTap: ScrollEventTapping {
         // Released only after the port is invalidated, so no callback can still use it.
         context?.release()
         self.context = nil
+        disabledNotificationPending = false
+        generation &+= 1
         self.source = nil
         self.port = nil
+    }
+
+    /// Deferred so the engine never invalidates or rebuilds this port from inside its own callback.
+    private func scheduleDisabledNotification() {
+        guard !disabledNotificationPending else { return }
+        disabledNotificationPending = true
+        let scheduledGeneration = generation
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == scheduledGeneration, self.port != nil else { return }
+                self.disabledNotificationPending = false
+                self.onDisabled?()
+            }
+        }
     }
 
     fileprivate func handle(type: CGEventType, event: CGEvent) {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            onDisabled?()
+            scheduleDisabledNotification()
         case .scrollWheel:
             ScrollEventProcessor.process(event, settings: settings)
         default:

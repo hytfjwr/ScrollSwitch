@@ -33,7 +33,6 @@ public enum ScrollEventProcessor {
             settings: settings
         ) else { return false }
 
-        ScrollEventInverter.invert(event)
-        return true
+        return ScrollEventInverter.invert(event)
     }
 }
