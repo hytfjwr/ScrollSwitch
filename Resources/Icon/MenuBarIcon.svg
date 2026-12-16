@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
+  <!-- 1x (18 px) source for MenuBarIcon.png: the MenuBarIcon.svg design without the inactive down arrow
+       (it turns to noise at this size), with the up arrow drawn on whole pixels so it stays crisp. -->
+  <defs>
+    <mask id="cut">
+      <rect width="18" height="18" fill="#fff"/>
+      <circle cx="11.5" cy="9.5" r="4.5" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="1" y="4" width="16" height="11" rx="5.5" fill="#000" mask="url(#cut)"/>
+  <path shape-rendering="crispEdges" fill="#000"
+        d="M11 6 H12 V7 H13 V8 H14 V9 H12 V13 H11 V9 H9 V8 H10 V7 H11 Z"/>
+</svg>

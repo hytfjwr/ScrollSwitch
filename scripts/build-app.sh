@@ -29,6 +29,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN_DIR/ScrollSwitch" "$APP/Contents/MacOS/ScrollSwitch"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Resources"
+for resource in AppIcon.icns MenuBarIcon.png MenuBarIcon@2x.png; do
+    cp "$ROOT/Resources/$resource" "$APP/Contents/Resources/$resource"
+done
 plutil -lint "$APP/Contents/Info.plist"
 
 sign_args=(--force --options runtime --sign "$SIGN_IDENTITY")

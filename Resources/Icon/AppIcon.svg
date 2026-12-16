@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- ScrollSwitch app icon (master). Graphite body, orange ON-state toggle, white knob with the active up arrow. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#474A52"/>
+      <stop offset="1" stop-color="#202125"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="track" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF9B30"/>
+      <stop offset="1" stop-color="#F57A0A"/>
+    </linearGradient>
+    <linearGradient id="trackInner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7A2E00" stop-opacity="0.28"/>
+      <stop offset="0.3" stop-color="#7A2E00" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="knob" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EBEBED"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter>
+  </defs>
+
+  <!-- body -->
+  <rect x="100" y="112" width="824" height="824" rx="185" fill="#000" opacity="0.3" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sheen)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- track (ON) -->
+  <rect x="192" y="352" width="640" height="320" rx="160" fill="url(#track)"/>
+  <rect x="192" y="352" width="640" height="320" rx="160" fill="url(#trackInner)"/>
+  <path d="M352 444 V570 M302 520 L352 570 L402 520" fill="none" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- knob -->
+  <circle cx="672" cy="524" r="132" fill="#000" opacity="0.32" filter="url(#soft)"/>
+  <circle cx="672" cy="512" r="132" fill="url(#knob)"/>
+  <circle cx="672" cy="512" r="131" fill="none" stroke="#000" stroke-opacity="0.08" stroke-width="2"/>
+  <path d="M672 584 V448 M618 502 L672 448 L726 502" fill="none" stroke="#26282D" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
