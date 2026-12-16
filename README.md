@@ -38,12 +38,24 @@ SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" scripts/build-app.sh relea
 
 ## Install
 
-1. Quit ScrollSwitch if it is running (menu bar icon → Quit ScrollSwitch). Replacing the app while an old copy is running can leave input unresponsive until that copy quits.
+### Homebrew
+
+```sh
+brew install --cask hytfjwr/tap/scrollswitch
+```
+
+ScrollSwitch is not notarized by Apple. The cask removes the quarantine attribute from the installed app so that it opens without a Gatekeeper prompt; install it only if you trust this repository and its release builds. Releases are signed with the same self-signed certificate every time, so the scrolling permission survives updates.
+
+To update, quit ScrollSwitch first and then run `brew upgrade --cask scrollswitch`. Replacing the app while an old copy is running can leave input unresponsive until that copy quits.
+
+### From source
+
+1. Build it (see above) and quit ScrollSwitch if it is running.
 2. Copy the app to Applications:
    ```sh
    cp -R build/release/ScrollSwitch.app /Applications/
    ```
-3. Open it. A self-built, ad-hoc signed app is not notarized; if Gatekeeper blocks it, Control-click the app in Finder and choose Open.
+3. Open it. A self-built app is not notarized; if Gatekeeper blocks it, open System Settings › Privacy & Security and choose Open Anyway.
 4. Grant the permission when asked (see below).
 
 ## Permission
@@ -61,7 +73,7 @@ ScrollSwitch needs permission to modify input events. It asks for it on launch.
 |------|--------------|
 | Enable ScrollSwitch | Turns event processing on or off. When off, the app removes its event tap entirely. |
 | Natural Scrolling for Trackpad / Mouse | The direction for each kind of device. |
-| Status | Active, Off, Permission required, or Stopped after repeated interruptions (use Restart). |
+| Status | Active, Off, or Permission required. "Could not start" means the permission is granted but macOS refused the event tap; "Stopped after repeated interruptions" means macOS kept disabling it. Both offer Restart. |
 | Launch at Login | Registers the app as a login item. If macOS asks for approval, use the button that appears. |
 | About / Quit | Standard items. |
 
@@ -82,13 +94,28 @@ The public APIs do not say which physical device produced a scroll event, so Scr
 1. Turn off Launch at Login in the menu, then quit ScrollSwitch.
 2. Delete the app:
    ```sh
-   rm -rf /Applications/ScrollSwitch.app
+   brew uninstall --cask scrollswitch     # if installed with Homebrew
+   rm -rf /Applications/ScrollSwitch.app  # if installed from source
    ```
 3. Optionally remove its settings and the permission entry:
    ```sh
    defaults delete io.github.hytfjwr.ScrollSwitch
    tccutil reset All io.github.hytfjwr.ScrollSwitch
    ```
+
+## Releasing
+
+Once per repository, enable *Settings › Actions › General › Allow GitHub Actions to create and approve pull requests*.
+
+1. Run the **Release** workflow from the Actions tab and choose the version bump (choose `minor` for the first release, 0.1.0). It opens a pull request that updates `Resources/Info.plist` and `CHANGELOG.md`.
+2. Merge that pull request. The **Publish** workflow tags the release, builds, audits and signs the app, attaches `ScrollSwitch.zip` to a GitHub release, and opens a pull request on `hytfjwr/homebrew-tap` to update the cask.
+
+Repository secrets used by the Publish workflow:
+
+| Secret | Purpose | If missing |
+|--------|---------|------------|
+| `SIGNING_CERTIFICATE_P12_BASE64`, `SIGNING_CERTIFICATE_PASSWORD` | Self-signed code signing certificate, so the permission survives updates | The app is ad-hoc signed and users must grant the permission again after each update |
+| `HOMEBREW_TAP_TOKEN` | Pushes the cask update to the tap | The tap is not updated |
 
 ## License
 

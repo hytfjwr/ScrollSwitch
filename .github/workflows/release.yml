@@ -1,0 +1,123 @@
+name: Release
+
+# Step 1 of the release flow: compute the next version and open a release PR.
+# Merging that PR triggers publish.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        required: true
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: swift build
+
+      - name: Test
+        run: swift test
+
+  release:
+    needs: test
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUMP: ${{ inputs.bump }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: version
+        run: |
+          prev_tag="$(git tag --list 'v*' --sort=-v:refname | sed -n 1p)"
+          prev_tag="${prev_tag:-v0.0.0}"
+          IFS=. read -r major minor patch <<< "${prev_tag#v}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *) echo "unknown bump: $BUMP" >&2; exit 1 ;;
+          esac
+          version="$major.$minor.$patch"
+          echo "Previous tag: $prev_tag"
+          echo "Next version: $version"
+          {
+            echo "prev_tag=$prev_tag"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create release branch
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: git switch -c "release/v$VERSION"
+
+      - name: Set version in Info.plist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make set-version VERSION="$VERSION"
+
+      - name: Update CHANGELOG
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+        run: |
+          notes="$RUNNER_TEMP/release-notes.md"
+          if git rev-parse -q --verify "refs/tags/$PREV_TAG" > /dev/null; then
+            range="$PREV_TAG..HEAD"
+          else
+            range="HEAD"
+          fi
+          git log "$range" --pretty='- %s' --no-merges | { grep -v '^- chore: release' || true; } > "$notes"
+
+          today="$(date -u +%Y-%m-%d)"
+          awk -v header="## [$VERSION] - $today" -v notes="$notes" '
+            { print }
+            /^## \[Unreleased\]/ {
+              print ""
+              print header
+              print ""
+              while ((getline line < notes) > 0) print line
+              close(notes)
+            }
+          ' CHANGELOG.md > "$RUNNER_TEMP/CHANGELOG.md"
+          mv "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+
+      - name: Commit and push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resources/Info.plist CHANGELOG.md
+          git commit -m "chore: release v$VERSION"
+          git push origin "release/v$VERSION"
+
+      - name: Open release PR
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+        run: |
+          gh pr create \
+            --base main \
+            --head "release/v$VERSION" \
+            --title "chore: release v$VERSION" \
+            --body "Release v$VERSION (previous tag: $PREV_TAG). Merging this PR tags the release and publishes ScrollSwitch.zip." \
+            --reviewer hytfjwr

@@ -1,0 +1,169 @@
+name: Publish
+
+# Steps 2 and 3 of the release flow: runs when a release/vX.Y.Z PR is merged.
+# Tags the merge commit, builds and audits the app, creates the GitHub Release,
+# then opens a cask update PR in the Homebrew tap.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}
+      SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Determine tag
+        id: tag
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if ! [[ "$HEAD_REF" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected release branch name: $HEAD_REF"
+            exit 1
+          fi
+          tag="${HEAD_REF#release/}"
+          plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          if [ "v$plist_version" != "$tag" ]; then
+            echo "::error::Info.plist says $plist_version but the branch is $HEAD_REF"
+            exit 1
+          fi
+          prev_tag="$(git tag --list 'v*' --sort=-v:refname | { grep -vxF "$tag" || true; } | sed -n 1p)"
+          {
+            echo "tag=$tag"
+            echo "prev_tag=$prev_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Import signing certificate
+        if: env.SIGNING_CERTIFICATE_P12_BASE64 != ''
+        run: scripts/import-signing-cert.sh
+
+      - name: Warn about ad-hoc signing
+        if: env.SIGNING_CERTIFICATE_P12_BASE64 == ''
+        run: echo "::warning::SIGNING_CERTIFICATE_P12_BASE64 is not set. Building with an ad-hoc signature; users must grant the permission again after every update."
+
+      - name: Build, audit and package
+        run: make package
+
+      - name: Create GitHub Release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PREV_TAG: ${{ steps.tag.outputs.prev_tag }}
+        run: |
+          # Tag only after the build and audit passed, so a failed build leaves no tag behind.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+          args=(--title "$TAG" --generate-notes)
+          if [ -n "$PREV_TAG" ]; then
+            args+=(--notes-start-tag "$PREV_TAG")
+          fi
+          gh release create "$TAG" build/release/ScrollSwitch.zip "${args[@]}"
+
+      - name: Remove temporary keychain
+        if: always()
+        run: |
+          if [ -n "${SIGNING_KEYCHAIN:-}" ] && [ -e "$SIGNING_KEYCHAIN" ]; then
+            security delete-keychain "$SIGNING_KEYCHAIN"
+          fi
+
+  update-homebrew:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ needs.publish.outputs.tag }}
+      SOURCE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open cask update PR in the tap
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set. Skipping the Homebrew cask update."
+            exit 0
+          fi
+
+          version="${TAG#v}"
+          tap_repo="hytfjwr/homebrew-tap"
+          branch="release/scrollswitch-$TAG"
+          template="$PWD/packaging/homebrew/scrollswitch.rb.in"
+          export GH_TOKEN="$TAP_TOKEN"
+
+          zip_url="https://github.com/$SOURCE_REPO/releases/download/$TAG/ScrollSwitch.zip"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ScrollSwitch.zip" "$zip_url"
+          sha256="$(sha256sum "$RUNNER_TEMP/ScrollSwitch.zip" | awk '{print $1}')"
+          echo "SHA256: $sha256"
+
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/$tap_repo.git" "$RUNNER_TEMP/tap"
+          cd "$RUNNER_TEMP/tap"
+          base="$(git symbolic-ref --short HEAD)"
+          git checkout -B "$branch"
+
+          # Regenerate from the template so the cask always has the template's shape.
+          mkdir -p Casks
+          sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sha256/" "$template" > Casks/scrollswitch.rb
+
+          row='| [ScrollSwitch](https://github.com/hytfjwr/ScrollSwitch) | Separate scroll directions for trackpad and mouse (macOS 14+) | `brew install --cask hytfjwr/tap/scrollswitch` |'
+          if [ -f README.md ] && ! grep -qF 'hytfjwr/tap/scrollswitch' README.md; then
+            awk -v row="$row" '
+              /^## / { incasks = ($0 ~ /^## Casks[[:space:]]*$/) }
+              { lines[NR] = $0; if (incasks && $0 ~ /^\|/) last = NR }
+              END {
+                for (i = 1; i <= NR; i++) {
+                  print lines[i]
+                  if (i == last) print row
+                }
+              }
+            ' README.md > README.md.new
+            mv README.md.new README.md
+          fi
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The tap already has scrollswitch $TAG. Nothing to do."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "scrollswitch $TAG"
+
+          # Fetch the remote branch (if any) so --force-with-lease has a reference to compare.
+          git fetch --depth 1 origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2> /dev/null || true
+          git push --force-with-lease origin "HEAD:refs/heads/$branch"
+
+          existing="$(gh pr list --repo "$tap_repo" --head "$branch" --state open --json number --jq length)"
+          if [ "$existing" != "0" ]; then
+            echo "A PR for $branch is already open. Nothing more to do."
+            exit 0
+          fi
+
+          body="$(printf 'Update scrollswitch to %s.\n\n- URL: %s\n- SHA256: `%s`\n' "$TAG" "$zip_url" "$sha256")"
+          gh pr create \
+            --repo "$tap_repo" \
+            --base "$base" \
+            --head "$branch" \
+            --title "scrollswitch $TAG" \
+            --body "$body"
