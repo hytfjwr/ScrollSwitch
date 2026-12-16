@@ -1,0 +1,93 @@
+import AppKit
+import Observation
+import ScrollSwitchCore
+import ServiceManagement
+import os
+
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var settings: ScrollSettings
+    let engine: ScrollEngine
+    private(set) var loginItemStatus: SMAppService.Status
+
+    @ObservationIgnored private let store: SettingsStore
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private let logger = Logger(
+        subsystem: "io.github.hytfjwr.ScrollSwitch",
+        category: "app"
+    )
+
+    init() {
+        let store = SettingsStore()
+        let engine = ScrollEngine()
+        let settings = store.load()
+        self.store = store
+        self.engine = engine
+        self.settings = settings
+        self.loginItemStatus = SMAppService.mainApp.status
+
+        engine.apply(settings)
+        // Ask once at launch; afterwards the user asks through the menu button.
+        if engine.state == .waitingForPermission {
+            engine.requestPermission()
+        }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refresh()
+            }
+        }
+    }
+
+    func setEnabled(_ value: Bool) {
+        update { $0.isEnabled = value }
+    }
+
+    func setTrackpadNaturalScroll(_ value: Bool) {
+        update { $0.trackpadNaturalScroll = value }
+    }
+
+    func setMouseNaturalScroll(_ value: Bool) {
+        update { $0.mouseNaturalScroll = value }
+    }
+
+    func requestPermission() {
+        engine.requestPermission()
+    }
+
+    func restart() {
+        engine.restart()
+    }
+
+    /// Call when the menu opens and on wake from sleep.
+    func refresh() {
+        engine.refresh()
+        loginItemStatus = SMAppService.mainApp.status
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            logger.error("login item change failed: \(error.localizedDescription, privacy: .public)")
+        }
+        loginItemStatus = SMAppService.mainApp.status
+    }
+
+    private func update(_ change: (inout ScrollSettings) -> Void) {
+        var next = settings
+        change(&next)
+        settings = next
+        store.save(next)
+        engine.apply(next)
+    }
+}
