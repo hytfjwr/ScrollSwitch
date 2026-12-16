@@ -100,10 +100,12 @@ public final class ScrollEngine {
 
     func handleTapDisabled() {
         guard settings.isEnabled, state == .running else { return }
-        if permission.isGranted() {
-            recover()
-        } else {
+        if !permission.isGranted() {
             waitForPermission()
+        } else if !tap.isEnabled {
+            // The notification is deferred, so a refresh may already have re-enabled the
+            // tap; recovering again would spend the budget twice for one interruption.
+            recover()
         }
     }
 

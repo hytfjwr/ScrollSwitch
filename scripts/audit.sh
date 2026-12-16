@@ -7,15 +7,19 @@
 # command is reported as FAIL, never as PASS.
 set -uo pipefail
 
-# Symbols that are not looked up in SDK headers. Each entry is "label::regex"
-# (ripgrep syntax, matched against `nm` output) and is applied in order, so a
-# symbol is counted under the first entry that matches it. Excluded counts are
-# printed so that the exclusion list cannot silently grow.
+# Symbols that are not looked up in SDK headers (the .tbd lookup still covers
+# every symbol). The compiler emits calls to the ARC and object creation entry
+# points itself; they are exported by libobjc but not declared in a public
+# header, so they are listed by exact name rather than by prefix. Each entry is
+# "label::regex" (ripgrep syntax, matched against `nm` output) and is applied
+# in order, so a symbol is counted under the first entry that matches it.
+# Excluded counts are printed so that the exclusion list cannot silently grow.
 EXCLUDES=(
     'Swift mangled names::^_\$s'
     'Swift runtime::^_swift'
     'Swift runtime classes::^_OBJC_(META)?CLASS_\$__Tt'
-    'compiler-emitted ARC entry points::^_objc_(retain|release|autorelease|unsafeClaim|opt_)'
+    'compiler-emitted ARC entry points::^_(objc_retain|objc_release|objc_autorelease|objc_retainAutoreleasedReturnValue|objc_autoreleaseReturnValue|objc_unsafeClaimAutoreleasedReturnValue|objc_retainAutorelease|objc_retainAutoreleaseReturnValue|objc_storeStrong|objc_opt_self|objc_opt_class|objc_opt_isKindOfClass|objc_opt_respondsToSelector)$'
+    'compiler-emitted ObjC object creation::^_(objc_alloc|objc_allocWithZone|objc_alloc_init|objc_opt_new)$'
     'reserved names (leading "__")::^__'
 )
 
@@ -38,7 +42,14 @@ FORBIDDEN_REGEX=(
     '\.(keyDown|keyUp|flagsChanged)\b'
     'NSEvent\.EventTypeMask\.key'
     'kCGEventKey'
+    # Any initializer call labelled rawValue, including ones whose type is only
+    # inferred from context. Reading the ".rawValue" property is not matched.
+    '\(\s*rawValue\s*:'
 )
+
+# The only event the tap may subscribe to, and where that is decided.
+EXPECTED_EVENT_MASK='1 << CGEventType.scrollWheel.rawValue'
+TAP_CALL_REGEX='tapCreate\s*\((?:[^()]|\([^()]*\))*?eventsOfInterest\s*:\s*Self\.eventMask\s*[,)]'
 
 # Code that may not ship in the bundle besides the main executable.
 EXTRA_CODE_DIRS=(Frameworks PlugIns XPCServices Library Helpers)
@@ -79,6 +90,12 @@ trap 'rm -rf "$TMP"' EXIT
 run_rg() {
     local out="$1" desc="$2"
     shift 2
+    # A redirect that cannot be opened makes bash return 1 without running rg,
+    # which would read as "no match". Prove the files can be created first.
+    if ! : >"$out" 2>/dev/null || ! : >"$TMP/rg.err" 2>/dev/null; then
+        fail "cannot create output files for ripgrep ($desc)"
+        return 2
+    fi
     rg "$@" >"$out" 2>"$TMP/rg.err"
     local rc=$?
     if [ "$rc" -ge 2 ]; then
@@ -89,14 +106,36 @@ run_rg() {
     return "$rc"
 }
 
-# Count lines of a file as a bare number.
-count_lines() { wc -l <"$1" | tr -d ' '; }
+# Count the lines of FILE into the variable VAR. Reports FAIL and returns 1 if
+# wc fails or does not print a number.
+# Usage: count_into VAR FILE
+count_into() {
+    local _raw _n
+    if ! _raw="$(wc -l <"$2" 2>/dev/null)"; then
+        fail "could not count lines in $2"
+        return 1
+    fi
+    _n="${_raw//[[:space:]]/}"
+    case "$_n" in
+        ''|*[!0-9]*) fail "line count of $2 is not a number: '$_raw'"; return 1 ;;
+    esac
+    printf -v "$1" '%s' "$_n"
+}
+
+# Read a plist value into VAR. Returns 1 (without reporting) if it is missing.
+# Usage: plist_get KEY VAR
+plist_get() {
+    local _v
+    if ! _v="$(plutil -extract "$1" raw -o - "$PLIST" 2>/dev/null)"; then
+        return 1
+    fi
+    printf -v "$2" '%s' "$_v"
+}
 
 # 0. Bundle layout: one executable, named by Info.plist, and no other code.
 echo "== 0. Bundle layout"
 EXPECTED_EXE_NAME="ScrollSwitch"
-exe_name="$(plutil -extract CFBundleExecutable raw -o - "$PLIST" 2>/dev/null)" \
-    || die "CFBundleExecutable missing from Info.plist"
+plist_get CFBundleExecutable exe_name || die "CFBundleExecutable missing from Info.plist"
 [ -n "$exe_name" ] || die "CFBundleExecutable is empty"
 case "$exe_name" in */*) die "CFBundleExecutable contains a path separator: $exe_name" ;; esac
 if [ "$exe_name" = "$EXPECTED_EXE_NAME" ]; then
@@ -109,11 +148,13 @@ EXE="$APP/Contents/MacOS/$exe_name"
 if ! find "$APP/Contents/MacOS" -mindepth 1 -maxdepth 1 >"$TMP/macos-entries.txt" 2>"$TMP/find.err"; then
     fail "listing Contents/MacOS failed"
     indent <"$TMP/find.err"
-elif [ "$(count_lines "$TMP/macos-entries.txt")" = 1 ]; then
-    pass "Contents/MacOS holds only the main executable"
-else
-    fail "Contents/MacOS holds more than the main executable"
-    indent <"$TMP/macos-entries.txt"
+elif count_into n_macos "$TMP/macos-entries.txt"; then
+    if [ "$n_macos" = 1 ]; then
+        pass "Contents/MacOS holds only the main executable"
+    else
+        fail "Contents/MacOS holds more than the main executable"
+        indent <"$TMP/macos-entries.txt"
+    fi
 fi
 extra=0
 for d in "${EXTRA_CODE_DIRS[@]}"; do
@@ -178,6 +219,58 @@ else
     fi
 fi
 
+# 2b. The tap subscribes to scroll-wheel events only. Pin that at the one call
+# site instead of trusting the forbidden-pattern list.
+echo "== 2b. Event tap subscription"
+tap_ok=1
+run_rg "$TMP/tap-calls.txt" "tapCreate calls" -o -N --no-filename 'tapCreate\s*\(' "$ROOT/Sources"
+rc=$?
+if [ "$rc" = 2 ]; then
+    tap_ok=0
+elif count_into n_tap "$TMP/tap-calls.txt"; then
+    [ "$n_tap" = 1 ] || { fail "expected exactly one tapCreate( call in Sources/, found $n_tap"; tap_ok=0; }
+else
+    tap_ok=0
+fi
+run_rg "$TMP/tap-args.txt" "eventsOfInterest" -o -N --no-filename 'eventsOfInterest\s*:' "$ROOT/Sources"
+rc=$?
+if [ "$rc" = 2 ]; then
+    tap_ok=0
+elif count_into n_events "$TMP/tap-args.txt"; then
+    [ "$n_events" = 1 ] || { fail "expected exactly one eventsOfInterest: in Sources/, found $n_events"; tap_ok=0; }
+else
+    tap_ok=0
+fi
+run_rg "$TMP/tap-call-ok.txt" "tapCreate call" -U -o -N --no-filename -e "$TAP_CALL_REGEX" "$ROOT/Sources"
+case $? in
+    0) ;;
+    1) fail "tapCreate must be called with eventsOfInterest: Self.eventMask"; tap_ok=0 ;;
+    *) tap_ok=0 ;;
+esac
+run_rg "$TMP/mask-defs.txt" "eventMask definitions" -o -N --no-filename '\b(let|var)\s+eventMask\b' "$ROOT/Sources"
+rc=$?
+if [ "$rc" = 2 ]; then
+    tap_ok=0
+elif count_into n_defs "$TMP/mask-defs.txt"; then
+    [ "$n_defs" = 1 ] || { fail "expected exactly one eventMask definition, found $n_defs"; tap_ok=0; }
+else
+    tap_ok=0
+fi
+run_rg "$TMP/mask-rhs.txt" "eventMask value" -o -N --no-filename -r '$1' \
+    '\b(?:let|var)\s+eventMask\b[^=\n]*=\s*(.*?)\s*$' "$ROOT/Sources"
+rc=$?
+if [ "$rc" = 2 ]; then
+    tap_ok=0
+elif [ "$rc" = 1 ]; then
+    fail "could not read the value of eventMask"
+    tap_ok=0
+elif [ "$(cat "$TMP/mask-rhs.txt")" != "$EXPECTED_EVENT_MASK" ]; then
+    fail "eventMask must be exactly: $EXPECTED_EVENT_MASK"
+    indent <"$TMP/mask-rhs.txt"
+    tap_ok=0
+fi
+[ "$tap_ok" = 1 ] && pass "tapCreate is called once with Self.eventMask = $EXPECTED_EVENT_MASK"
+
 # 3. Linked libraries.
 echo "== 3. Linked libraries"
 if ! otool -L "$EXE" >"$TMP/otool.txt" 2>"$TMP/otool.err"; then
@@ -199,7 +292,13 @@ else
         if [ "$bad" = 0 ]; then
             run_rg "$TMP/badlibs2.txt" "libraries" -F 'PrivateFrameworks' "$TMP/libs.txt"
             case $? in
-                0) bad=1; cp "$TMP/badlibs2.txt" "$TMP/badlibs.txt" || bad=2 ;;
+                0)
+                    bad=1
+                    if ! cp "$TMP/badlibs2.txt" "$TMP/badlibs.txt"; then
+                        fail "cp failed while collecting library results"
+                        bad=2
+                    fi
+                    ;;
                 1) ;;
                 *) bad=2 ;;
             esac
@@ -207,8 +306,8 @@ else
         if [ "$bad" = 1 ]; then
             fail "linked libraries outside /System/Library/Frameworks and /usr/lib"
             indent <"$TMP/badlibs.txt"
-        elif [ "$bad" = 0 ]; then
-            pass "$(count_lines "$TMP/libs.txt") libraries, all under /System/Library/Frameworks or /usr/lib"
+        elif [ "$bad" = 0 ] && count_into n_libs "$TMP/libs.txt"; then
+            pass "$n_libs libraries, all under /System/Library/Frameworks or /usr/lib"
         fi
     fi
 fi
@@ -232,7 +331,7 @@ audit_symbols() {
         return
     fi
     local total
-    total="$(count_lines "$TMP/undef.txt")"
+    count_into total "$TMP/undef.txt" || return
     echo "        $total undefined symbols"
 
     # 4a. Every symbol is exported by an SDK .tbd (private frameworks excluded).
@@ -283,7 +382,7 @@ audit_symbols() {
         re="${entry#*::}"
         run_rg "$TMP/excluded.txt" "exclusion: $label" "$re" "$TMP/remaining.txt"
         case $? in
-            0) n="$(count_lines "$TMP/excluded.txt")" ;;
+            0) count_into n "$TMP/excluded.txt" || return ;;
             1) n=0 ;;
             *) return ;;
         esac
@@ -306,7 +405,7 @@ audit_symbols() {
         return
     fi
     local csym
-    csym="$(count_lines "$TMP/c-symbols.tsv")"
+    count_into csym "$TMP/c-symbols.tsv" || return
     if [ "$csym" = 0 ]; then
         pass "no C/ObjC symbols left to look up in headers"
     else
@@ -325,7 +424,9 @@ audit_symbols() {
             fail "could not extend the header directory list"
             return
         fi
-        if [ "$(count_lines "$TMP/hdr-dirs.txt")" -lt 2 ]; then
+        local n_dirs
+        count_into n_dirs "$TMP/hdr-dirs.txt" || return
+        if [ "$n_dirs" -lt 2 ]; then
             fail "no SDK header directories found"
             return
         fi
@@ -391,12 +492,16 @@ fi
 
 # 6. Info.plist.
 echo "== 6. Info.plist"
-if [ "$(plutil -extract LSUIElement raw -o - "$PLIST" 2>/dev/null)" = "true" ]; then
+if ! plist_get LSUIElement value; then
+    fail "LSUIElement could not be read from Info.plist"
+elif [ "$value" = "true" ]; then
     pass "LSUIElement is true"
 else
     fail "LSUIElement is not true"
 fi
-if [ "$(plutil -extract CFBundleIdentifier raw -o - "$PLIST" 2>/dev/null)" = "io.github.hytfjwr.ScrollSwitch" ]; then
+if ! plist_get CFBundleIdentifier value; then
+    fail "CFBundleIdentifier could not be read from Info.plist"
+elif [ "$value" = "io.github.hytfjwr.ScrollSwitch" ]; then
     pass "CFBundleIdentifier is io.github.hytfjwr.ScrollSwitch"
 else
     fail "CFBundleIdentifier mismatch"

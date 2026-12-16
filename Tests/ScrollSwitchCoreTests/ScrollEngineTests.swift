@@ -67,6 +67,12 @@ final class SequencedPermission: PermissionChecking {
     let tap = FakeTap()
     let permission = FakePermission(granted: true)
 
+    /// Like the real tap: the port is already disabled when the notification arrives.
+    private func interrupt(_ engine: ScrollEngine) {
+        tap.isEnabled = false
+        engine.handleTapDisabled()
+    }
+
     private func makeEngine() -> ScrollEngine {
         // Long poll interval: tests drive transitions through refresh() instead of the timer.
         ScrollEngine(tap: tap, permission: permission, pollInterval: 3600, now: { 100 })
@@ -128,15 +134,15 @@ final class SequencedPermission: PermissionChecking {
         let engine = makeEngine()
         engine.apply(.defaults)
 
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(tap.reenableCount == 1)
         #expect(engine.state == .running)
 
-        for _ in 0..<4 { engine.handleTapDisabled() }
+        for _ in 0..<4 { interrupt(engine) }
         #expect(tap.reenableCount == 5)
         #expect(engine.state == .running)
 
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .failed)
         #expect(!tap.isInstalled)
         #expect(!engine.isPolling)
@@ -149,7 +155,7 @@ final class SequencedPermission: PermissionChecking {
         tap.reenableSucceeds = false
         tap.isEnabled = false
 
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .running)
         #expect(tap.reenableCount == 1)
         #expect(tap.uninstallCount == 1)
@@ -164,7 +170,7 @@ final class SequencedPermission: PermissionChecking {
         tap.isEnabled = false
         tap.installResult = false
 
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .failed)
         #expect(tap.installCount == 2)
         #expect(!tap.isInstalled)
@@ -174,6 +180,7 @@ final class SequencedPermission: PermissionChecking {
     @Test func onDisabledCallbackReachesEngine() {
         let engine = makeEngine()
         engine.apply(.defaults)
+        tap.isEnabled = false
         tap.onDisabled?()
         #expect(tap.reenableCount == 1)
     }
@@ -182,7 +189,7 @@ final class SequencedPermission: PermissionChecking {
         let engine = makeEngine()
         engine.apply(.defaults)
         permission.granted = false
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .waitingForPermission)
         #expect(!tap.isInstalled)
         #expect(engine.isPolling)
@@ -210,7 +217,7 @@ final class SequencedPermission: PermissionChecking {
     @Test func restartRecoversFromFailed() {
         let engine = makeEngine()
         engine.apply(.defaults)
-        for _ in 0..<6 { engine.handleTapDisabled() }
+        for _ in 0..<6 { interrupt(engine) }
         #expect(engine.state == .failed)
 
         engine.restart()
@@ -221,13 +228,13 @@ final class SequencedPermission: PermissionChecking {
     @Test func restartResetsReenableBudget() {
         let engine = makeEngine()
         engine.apply(.defaults)
-        for _ in 0..<6 { engine.handleTapDisabled() }
+        for _ in 0..<6 { interrupt(engine) }
         #expect(engine.state == .failed)
         #expect(tap.reenableCount == 5)
 
         engine.restart()
         #expect(engine.state == .running)
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .running)
         #expect(tap.reenableCount == 6)
     }
@@ -235,11 +242,11 @@ final class SequencedPermission: PermissionChecking {
     @Test func pollingStartDoesNotResetReenableBudget() {
         let engine = makeEngine()
         engine.apply(.defaults)
-        for _ in 0..<5 { engine.handleTapDisabled() }
+        for _ in 0..<5 { interrupt(engine) }
         #expect(tap.reenableCount == 5)
 
         permission.granted = false
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .waitingForPermission)
         #expect(tap.reenableCount == 5)
 
@@ -247,7 +254,7 @@ final class SequencedPermission: PermissionChecking {
         engine.refresh()
         #expect(engine.state == .running)
 
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .failed)
         #expect(tap.reenableCount == 5)
     }
@@ -255,13 +262,13 @@ final class SequencedPermission: PermissionChecking {
     @Test func reenablingAppResetsReenableBudget() {
         let engine = makeEngine()
         engine.apply(.defaults)
-        for _ in 0..<5 { engine.handleTapDisabled() }
+        for _ in 0..<5 { interrupt(engine) }
         var off = ScrollSettings.defaults
         off.isEnabled = false
         engine.apply(off)
         engine.apply(.defaults)
         #expect(engine.state == .running)
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .running)
     }
 
@@ -368,10 +375,10 @@ final class SequencedPermission: PermissionChecking {
         #expect(engine.state == .running)
 
         // The full budget is still available.
-        for _ in 0..<5 { engine.handleTapDisabled() }
+        for _ in 0..<5 { interrupt(engine) }
         #expect(engine.state == .running)
         #expect(tap.reenableCount == 5)
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.state == .failed)
     }
 
@@ -431,7 +438,7 @@ final class SequencedPermission: PermissionChecking {
         #expect(engine.state == .running)
         #expect(engine.failureReason == nil)
 
-        for _ in 0..<6 { engine.handleTapDisabled() }
+        for _ in 0..<6 { interrupt(engine) }
         #expect(engine.state == .failed)
         #expect(engine.failureReason == .repeatedInterruptions)
 
@@ -446,7 +453,18 @@ final class SequencedPermission: PermissionChecking {
         tap.reenableSucceeds = false
         tap.isEnabled = false
         tap.installResult = false
-        engine.handleTapDisabled()
+        interrupt(engine)
         #expect(engine.failureReason == .tapUnavailable)
+    }
+
+    @Test func notificationAfterRefreshRecoveredDoesNotSpendBudgetTwice() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        tap.isEnabled = false
+        engine.refresh()              // menu or wake notices first and re-enables
+        #expect(tap.reenableCount == 1)
+        engine.handleTapDisabled()    // the deferred notification arrives afterwards
+        #expect(tap.reenableCount == 1)
+        #expect(engine.state == .running)
     }
 }

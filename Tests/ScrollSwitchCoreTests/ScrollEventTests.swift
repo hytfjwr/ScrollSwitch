@@ -111,6 +111,25 @@ import CoreGraphics
         #expect(!ScrollEventInverter.invert(event))
         #expect(ScrollDeltas(event) == before)
     }
+
+    @Test(arguments: [CGEventField.scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2])
+    func fixedPointMinimumLeavesEventUnchanged(field: CGEventField) {
+        let event = TestEvents.scroll(units: .pixel, wheel1: 4, wheel2: -5)
+        event.setDoubleValueField(field, value: -32768)
+        let before = ScrollDeltas(event)
+
+        #expect(!ScrollEventInverter.invert(event))
+        #expect(ScrollDeltas(event) == before)
+    }
+
+    @Test(arguments: [CGEventField.scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2])
+    func fixedPointSmallestStepIsInverted(field: CGEventField) {
+        let event = TestEvents.scroll(units: .pixel, wheel1: 4, wheel2: -5)
+        event.setDoubleValueField(field, value: 1.0 / 65536)
+
+        #expect(ScrollEventInverter.invert(event))
+        #expect(event.getDoubleValueField(field) == -1.0 / 65536)
+    }
 }
 
 @Suite struct ScrollEventProcessorTests {

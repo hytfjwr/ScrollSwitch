@@ -20,8 +20,9 @@ public enum ScrollEventInverter {
             && event.getIntegerValueField(.scrollWheelEventDeltaAxis2) == 0 &- line2
             && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 0 &- point1
             && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0 &- point2
-            && abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) + fixed1) <= 1e-4
-            && abs(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) + fixed2) <= 1e-4
+            // 16.16 fixed-point values are exact in a Double, so compare exactly.
+            && event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) == -fixed1
+            && event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == -fixed2
         if stored { return true }
 
         write(event, line1: line1, line2: line2, fixed1: fixed1, fixed2: fixed2,
