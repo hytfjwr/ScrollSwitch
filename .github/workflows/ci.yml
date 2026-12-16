@@ -33,6 +33,9 @@ jobs:
       - name: Assemble and sign app (ad-hoc)
         run: scripts/build-app.sh release
 
+      - name: Install ripgrep (used by the audit)
+        run: command -v rg || brew install ripgrep
+
       - name: Audit
         run: scripts/audit.sh build/release/ScrollSwitch.app
 
