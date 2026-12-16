@@ -103,20 +103,6 @@ The public APIs do not say which physical device produced a scroll event, so Scr
    tccutil reset All io.github.hytfjwr.ScrollSwitch
    ```
 
-## Releasing
-
-Once per repository, enable *Settings › Actions › General › Allow GitHub Actions to create and approve pull requests*.
-
-1. Run the **Release** workflow from the Actions tab and choose the version bump (choose `minor` for the first release, 0.1.0). It opens a pull request that updates `Resources/Info.plist` and `CHANGELOG.md`.
-2. Merge that pull request. The **Publish** workflow tags the release, builds, audits and signs the app, attaches `ScrollSwitch.zip` to a GitHub release, and opens a pull request on `hytfjwr/homebrew-tap` to update the cask.
-
-Repository secrets used by the Publish workflow:
-
-| Secret | Purpose | If missing |
-|--------|---------|------------|
-| `SIGNING_CERTIFICATE_P12_BASE64`, `SIGNING_CERTIFICATE_PASSWORD` | Self-signed code signing certificate, so the permission survives updates | The app is ad-hoc signed and users must grant the permission again after each update |
-| `HOMEBREW_TAP_TOKEN` | Pushes the cask update to the tap | The tap is not updated |
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
