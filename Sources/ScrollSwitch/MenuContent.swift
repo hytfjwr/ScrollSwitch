@@ -43,6 +43,9 @@ struct MenuContent: View {
                 get: { launchAtLoginIsOn },
                 set: { model.setLaunchAtLogin($0) }
             ))
+            if let message = model.loginItemError {
+                Text(message)
+            }
             if model.loginItemStatus == .requiresApproval {
                 Button("Approve in Login Items Settings…") {
                     SMAppService.openSystemSettingsLoginItems()

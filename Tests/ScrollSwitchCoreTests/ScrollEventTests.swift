@@ -36,6 +36,26 @@ import CoreGraphics
     }
 
     @Test(arguments: [CGScrollEventUnit.line, .pixel])
+    func invertsWhenIntegerDeltaIsZeroButPointAndFixedAreNot(units: CGScrollEventUnit) {
+        let event = TestEvents.scroll(units: units, wheel1: 0, wheel2: 0)
+        // Writing the integer fields makes CoreGraphics recompute the others, so set the
+        // fractional ones last, as the inverter does.
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: 0)
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0.25)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -0.5)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 3)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: -2)
+        let before = ScrollDeltas(event)
+        #expect(before.line1 == 0 && before.line2 == 0)
+        #expect(before.fixed1 != 0 && before.fixed2 != 0)
+        #expect(before.point1 != 0 && before.point2 != 0)
+
+        ScrollEventInverter.invert(event)
+        #expect(ScrollDeltas(event).isNegation(of: before))
+    }
+
+    @Test(arguments: [CGScrollEventUnit.line, .pixel])
     func leavesOtherFieldsAlone(units: CGScrollEventUnit) {
         let event = TestEvents.scroll(units: units, wheel1: 3, wheel2: -4)
         event.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
@@ -97,6 +117,58 @@ import CoreGraphics
             mouseButton: .left
         )!
         #expect(!ScrollEventProcessor.process(event, settings: settings()))
+    }
+
+    @Test func systemNaturalMouseWantingNaturalIsLeftAlone() {
+        let event = TestEvents.scroll(units: .line, wheel1: 5, wheel2: -3)
+        let before = ScrollDeltas(event)
+        #expect(!ScrollEventProcessor.process(event, settings: settings(mouse: true), systemNaturalScroll: { _ in true }))
+        #expect(ScrollDeltas(event) == before)
+    }
+
+    @Test func systemNaturalMouseWantingNonNaturalIsInverted() {
+        let event = TestEvents.scroll(units: .line, wheel1: 5, wheel2: -3)
+        let before = ScrollDeltas(event)
+        #expect(ScrollEventProcessor.process(event, settings: settings(mouse: false), systemNaturalScroll: { _ in true }))
+        #expect(ScrollDeltas(event).isNegation(of: before))
+    }
+
+    @Test func systemNaturalTrackpadWantingNaturalIsLeftAlone() {
+        let event = TestEvents.scroll(units: .pixel, wheel1: 5, wheel2: -3)
+        let before = ScrollDeltas(event)
+        #expect(!ScrollEventProcessor.process(event, settings: settings(trackpad: true), systemNaturalScroll: { _ in true }))
+        #expect(ScrollDeltas(event) == before)
+    }
+
+    @Test func unreadableSystemSettingLeavesEventAlone() {
+        let event = TestEvents.scroll(units: .pixel, wheel1: 5, wheel2: -3)
+        let before = ScrollDeltas(event)
+        #expect(!ScrollEventProcessor.process(event, settings: settings(trackpad: true), systemNaturalScroll: { _ in nil }))
+        #expect(ScrollDeltas(event) == before)
+    }
+
+    @Test func systemSettingIsNotReadWhenNoDecisionIsNeeded() {
+        var calls = 0
+        let read: (CGEvent) -> Bool? = { _ in
+            calls += 1
+            return false
+        }
+        let scroll = TestEvents.scroll(units: .pixel, wheel1: 5)
+        let nonHID = TestEvents.scroll(units: .pixel, wheel1: 5, hidSource: false)
+        let move = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .hidSystemState),
+            mouseType: .mouseMoved,
+            mouseCursorPosition: .zero,
+            mouseButton: .left
+        )!
+
+        _ = ScrollEventProcessor.process(scroll, settings: settings(enabled: false), systemNaturalScroll: read)
+        _ = ScrollEventProcessor.process(nonHID, settings: settings(), systemNaturalScroll: read)
+        _ = ScrollEventProcessor.process(move, settings: settings(), systemNaturalScroll: read)
+        #expect(calls == 0)
+
+        _ = ScrollEventProcessor.process(scroll, settings: settings(), systemNaturalScroll: read)
+        #expect(calls == 1)
     }
 
     @Test func trackpadWantingNaturalIsInverted() {

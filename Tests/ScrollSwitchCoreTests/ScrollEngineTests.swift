@@ -4,24 +4,36 @@ import Foundation
 
 @MainActor
 final class FakeTap: ScrollEventTapping {
-    var isInstalled = false
-    var isEnabled = true
+    private(set) var isInstalled = false
+    var isEnabled = false
     var settings: ScrollSettings = .defaults
     var onDisabled: (@MainActor () -> Void)?
+
+    /// Result of the next `install()` calls.
     var installResult = true
-    var installCount = 0
-    var reenableCount = 0
-    var uninstallCount = 0
+    /// Whether `reenable()` brings an installed tap back to enabled.
+    var reenableSucceeds = true
+    private(set) var installCount = 0
+    private(set) var reenableCount = 0
+    private(set) var uninstallCount = 0
 
     func install() -> Bool {
         installCount += 1
-        if installResult { isInstalled = true }
-        return installResult
+        guard installResult else { return false }
+        isInstalled = true
+        isEnabled = true
+        return true
     }
-    func reenable() { reenableCount += 1 }
+
+    func reenable() {
+        reenableCount += 1
+        if isInstalled && reenableSucceeds { isEnabled = true }
+    }
+
     func uninstall() {
         uninstallCount += 1
         isInstalled = false
+        isEnabled = false
     }
 }
 
@@ -64,12 +76,13 @@ final class FakePermission: PermissionChecking {
         #expect(!engine.isPolling)
     }
 
-    @Test func installFailureWaits() {
+    @Test func installFailureWithPermissionFails() {
         tap.installResult = false
         let engine = makeEngine()
         engine.apply(.defaults)
-        #expect(engine.state == .waitingForPermission)
-        #expect(engine.isPolling)
+        #expect(engine.state == .failed)
+        #expect(!engine.isPolling)
+        #expect(!tap.isInstalled)
     }
 
     @Test func disablingUninstallsAndStopsPolling() {
@@ -112,6 +125,34 @@ final class FakePermission: PermissionChecking {
         #expect(!tap.isInstalled)
         #expect(!engine.isPolling)
         #expect(tap.reenableCount == 5)
+    }
+
+    @Test func reenableThatDoesNotStickReinstallsOnce() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        tap.reenableSucceeds = false
+        tap.isEnabled = false
+
+        engine.handleTapDisabled()
+        #expect(engine.state == .running)
+        #expect(tap.reenableCount == 1)
+        #expect(tap.uninstallCount == 1)
+        #expect(tap.installCount == 2)
+        #expect(tap.isInstalled && tap.isEnabled)
+    }
+
+    @Test func failedReinstallFails() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        tap.reenableSucceeds = false
+        tap.isEnabled = false
+        tap.installResult = false
+
+        engine.handleTapDisabled()
+        #expect(engine.state == .failed)
+        #expect(tap.installCount == 2)
+        #expect(!tap.isInstalled)
+        #expect(!engine.isPolling)
     }
 
     @Test func onDisabledCallbackReachesEngine() {
@@ -159,6 +200,68 @@ final class FakePermission: PermissionChecking {
         engine.restart()
         #expect(engine.state == .running)
         #expect(tap.isInstalled)
+    }
+
+    @Test func restartResetsReenableBudget() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        for _ in 0..<6 { engine.handleTapDisabled() }
+        #expect(engine.state == .failed)
+        #expect(tap.reenableCount == 5)
+
+        engine.restart()
+        #expect(engine.state == .running)
+        engine.handleTapDisabled()
+        #expect(engine.state == .running)
+        #expect(tap.reenableCount == 6)
+    }
+
+    @Test func pollingStartDoesNotResetReenableBudget() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        for _ in 0..<5 { engine.handleTapDisabled() }
+        #expect(tap.reenableCount == 5)
+
+        permission.granted = false
+        engine.handleTapDisabled()
+        #expect(engine.state == .waitingForPermission)
+        #expect(tap.reenableCount == 5)
+
+        permission.granted = true
+        engine.refresh()
+        #expect(engine.state == .running)
+
+        engine.handleTapDisabled()
+        #expect(engine.state == .failed)
+        #expect(tap.reenableCount == 5)
+    }
+
+    @Test func reenablingAppResetsReenableBudget() {
+        let engine = makeEngine()
+        engine.apply(.defaults)
+        for _ in 0..<5 { engine.handleTapDisabled() }
+        var off = ScrollSettings.defaults
+        off.isEnabled = false
+        engine.apply(off)
+        engine.apply(.defaults)
+        #expect(engine.state == .running)
+        engine.handleTapDisabled()
+        #expect(engine.state == .running)
+    }
+
+    @Test(arguments: [true, false])
+    func requestPermissionWhileDisabledDoesNothing(granted: Bool) {
+        permission.granted = granted
+        let engine = makeEngine()
+        var off = ScrollSettings.defaults
+        off.isEnabled = false
+        engine.apply(off)
+
+        engine.requestPermission()
+        #expect(permission.requestCount == 0)
+        #expect(engine.state == .disabled)
+        #expect(!engine.isPolling)
+        #expect(tap.installCount == 0)
     }
 
     @Test func requestPermissionAsksThenStarts() {

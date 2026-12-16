@@ -10,6 +10,7 @@ final class AppModel {
     private(set) var settings: ScrollSettings
     let engine: ScrollEngine
     private(set) var loginItemStatus: SMAppService.Status
+    private(set) var loginItemError: String?
 
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
@@ -77,8 +78,10 @@ final class AppModel {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            loginItemError = nil
         } catch {
             logger.error("login item change failed: \(error.localizedDescription, privacy: .public)")
+            loginItemError = error.localizedDescription
         }
         loginItemStatus = SMAppService.mainApp.status
     }

@@ -48,11 +48,13 @@ public final class ScrollEngine {
             stopPolling()
             transition(to: .disabled)
         } else if state == .disabled {
+            recovery.reset()
             startIfPossible()
         }
     }
 
     public func requestPermission() {
+        guard settings.isEnabled else { return }
         permission.request()
         startIfPossible()
     }
@@ -68,10 +70,7 @@ public final class ScrollEngine {
     public func refresh() {
         switch state {
         case .running:
-            if !permission.isGranted() {
-                tap.uninstall()
-                waitForPermission()
-            } else if !tap.isEnabled {
+            if !permission.isGranted() || !tap.isEnabled {
                 handleTapDisabled()
             }
         case .waitingForPermission:
@@ -82,26 +81,45 @@ public final class ScrollEngine {
     }
 
     func handleTapDisabled() {
-        if !permission.isGranted() {
+        guard permission.isGranted() else {
             tap.uninstall()
             waitForPermission()
-        } else if recovery.shouldReenable(at: now()) {
-            tap.reenable()
-        } else {
+            return
+        }
+        guard recovery.shouldReenable(at: now()) else {
+            fail()
+            return
+        }
+        tap.reenable()
+        // The mach port can be dead after a re-enable (for example after wake), so rebuild
+        // the tap once instead of leaving a running state with no working tap.
+        if !tap.isEnabled {
             tap.uninstall()
-            stopPolling()
-            transition(to: .failed)
+            if !tap.install() {
+                fail()
+            }
         }
     }
 
     private func startIfPossible() {
-        if permission.isGranted() && tap.install() {
+        guard settings.isEnabled else { return }
+        guard permission.isGranted() else {
+            waitForPermission()
+            return
+        }
+        // With permission granted, an install failure will not fix itself, so do not poll.
+        if tap.install() {
             stopPolling()
-            recovery.reset()
             transition(to: .running)
         } else {
-            waitForPermission()
+            fail()
         }
+    }
+
+    private func fail() {
+        tap.uninstall()
+        stopPolling()
+        transition(to: .failed)
     }
 
     private func waitForPermission() {
@@ -111,9 +129,14 @@ public final class ScrollEngine {
 
     private func startPolling() {
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] timer in
+            // The timer is not Sendable, so it is invalidated outside assumeIsolated.
+            guard let engine = self else {
+                timer.invalidate()
+                return
+            }
             MainActor.assumeIsolated {
-                self?.startIfPossible()
+                engine.startIfPossible()
             }
         }
         timer.tolerance = pollInterval / 2

@@ -72,7 +72,8 @@ The public APIs do not say which physical device produced a scroll event, so Scr
 - Continuous (pixel-based) scrolling is treated as the trackpad, line-based scrolling as the mouse.
 - **Magic Mouse** produces continuous scrolling and is therefore treated as a trackpad.
 - **Mice with smooth-scrolling drivers** (for example vendor utilities that turn wheel input into continuous scrolling) may also be treated as a trackpad.
-- **Scroll events posted by other apps** (remote desktop tools, input utilities, Universal Control) are left unchanged and follow the system setting.
+- Scroll events whose source is not the HID system (typically events posted by other apps) are left unchanged and follow the system setting. Software that posts events as if they came from the HID system, such as some drivers and input utilities, cannot be told apart from real devices and is classified like any other event.
+- Input arriving through remote desktop tools or Universal Control may be classified differently from the physical device that produced it.
 - Do not run another scroll-direction utility at the same time, and do not enable scroll reversal in a mouse vendor's utility as well; the direction may be flipped twice.
 - After ScrollSwitch flips an event, the event still reports the system's natural-scrolling flag. Apps that read that flag for their own logic may behave as if the system setting applied.
 

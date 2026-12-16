@@ -4,7 +4,6 @@ import Foundation
 /// Isolates tap operations from the engine so tests can substitute a fake.
 @MainActor
 public protocol ScrollEventTapping: AnyObject {
-    var isInstalled: Bool { get }
     /// True when installed and the system reports the tap as enabled.
     var isEnabled: Bool { get }
     var settings: ScrollSettings { get set }
@@ -15,8 +14,20 @@ public protocol ScrollEventTapping: AnyObject {
     func uninstall()
 }
 
-/// The owner must call `uninstall()` before releasing the tap. `deinit` cannot touch
-/// main-actor state, so it does not clean up.
+/// What the C callback receives as `userInfo`. It refers to the tap weakly so that a tap
+/// released without `uninstall()` is never dereferenced as freed memory.
+@MainActor
+private final class TapContext {
+    weak var tap: ScrollEventTap?
+
+    init(tap: ScrollEventTap) {
+        self.tap = tap
+    }
+}
+
+/// Call `uninstall()` when done with the tap. If the tap is released without it, the
+/// callback sees the weak reference become nil and passes events through unchanged, but
+/// the mach port and its context stay alive because `deinit` cannot touch main-actor state.
 @MainActor
 public final class ScrollEventTap: ScrollEventTapping {
     public var settings: ScrollSettings = .defaults
@@ -24,10 +35,10 @@ public final class ScrollEventTap: ScrollEventTapping {
 
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
+    /// Holds one retain on the context for as long as the port can call back.
+    private var context: Unmanaged<TapContext>?
 
     public init() {}
-
-    public var isInstalled: Bool { port != nil }
 
     public var isEnabled: Bool {
         guard let port else { return false }
@@ -37,6 +48,7 @@ public final class ScrollEventTap: ScrollEventTapping {
     public func install() -> Bool {
         if port != nil { return true }
 
+        let context = Unmanaged.passRetained(TapContext(tap: self))
         let mask: CGEventMask = 1 << CGEventType.scrollWheel.rawValue
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -44,17 +56,31 @@ public final class ScrollEventTap: ScrollEventTapping {
             options: .defaultTap,
             eventsOfInterest: mask,
             callback: scrollTapCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            userInfo: context.toOpaque()
         ) else {
+            context.release()
             return false
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+            CFMachPortInvalidate(port)
+            context.release()
+            return false
+        }
         // Only the main run loop is used, so the callback always runs on the main thread.
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+
+        guard CGEvent.tapIsEnabled(tap: port) else {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFMachPortInvalidate(port)
+            context.release()
+            return false
+        }
+
         self.port = port
         self.source = source
+        self.context = context
         return true
     }
 
@@ -70,6 +96,9 @@ public final class ScrollEventTap: ScrollEventTapping {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         }
         CFMachPortInvalidate(port)
+        // Released only after the port is invalidated, so no callback can still use it.
+        context?.release()
+        self.context = nil
         self.source = nil
         self.port = nil
     }
@@ -93,11 +122,11 @@ private func scrollTapCallback(
     userInfo: UnsafeMutableRawPointer?
 ) -> Unmanaged<CGEvent>? {
     if let userInfo {
-        let tap = Unmanaged<ScrollEventTap>.fromOpaque(userInfo).takeUnretainedValue()
+        let context = Unmanaged<TapContext>.fromOpaque(userInfo).takeUnretainedValue()
         // The event never leaves the main thread, which is where this callback runs.
         nonisolated(unsafe) let event = event
         MainActor.assumeIsolated {
-            tap.handle(type: type, event: event)
+            context.tap?.handle(type: type, event: event)
         }
     }
     return Unmanaged.passUnretained(event)
