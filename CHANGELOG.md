@@ -4,6 +4,10 @@ All notable changes to ScrollSwitch are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
+- Guide the user through granting the permission on macOS 27.3
+
 ## [0.1.0] - 2026-12-16
 
 - Install ripgrep on CI runners before the audit
