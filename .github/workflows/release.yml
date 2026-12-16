@@ -16,6 +16,7 @@ on:
           - major
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -24,7 +25,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build
         run: swift build
@@ -40,7 +41,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       BUMP: ${{ inputs.bump }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -121,3 +122,9 @@ jobs:
             --title "chore: release v$VERSION" \
             --body "Release v$VERSION (previous tag: $PREV_TAG). Merging this PR tags the release and publishes ScrollSwitch.zip." \
             --reviewer hytfjwr
+
+      - name: Run CI on the release branch
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        # The required checks of the main branch ruleset must pass on the release PR.
+        run: gh workflow run ci.yml --ref "release/v$VERSION"
