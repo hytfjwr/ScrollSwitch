@@ -13,6 +13,7 @@ final class AppModel {
     private(set) var loginItemError: String?
 
     @ObservationIgnored private let store: SettingsStore
+    @ObservationIgnored private let permissionGuide = PermissionGuide()
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     @ObservationIgnored private let logger = Logger(
@@ -68,8 +69,13 @@ final class AppModel {
         update { $0.mouseNaturalScroll = value }
     }
 
+    /// macOS shows the permission prompt only once per app, so later requests return
+    /// without any UI. Open the settings and a panel that explains how to add the app.
     func requestPermission() {
         engine.requestPermission()
+        guard engine.state == .waitingForPermission else { return }
+        PermissionGuide.openSettings()
+        permissionGuide.show(engine: engine)
     }
 
     func restart() {

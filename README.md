@@ -14,7 +14,7 @@ brew install --cask hytfjwr/tap/scrollswitch
 
 The app is not notarized, so the cask removes its quarantine attribute. Quit ScrollSwitch before upgrading.
 
-On first launch, allow ScrollSwitch in System Settings › Privacy & Security (Accessibility, or System & App Protection Override on macOS 27.3 and later).
+On first launch, allow ScrollSwitch in System Settings › Privacy & Security › Accessibility. On macOS 27.3 and later, add it with + under System & App Protection Override and choose Override System Protections; Choose Apps is not enough.
 
 Requires macOS 14 or later on Apple silicon.
 
