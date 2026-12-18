@@ -24,8 +24,9 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
-      SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}
-      SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+      # Only whether the certificate is set, so the step conditions below can
+      # read it. The secrets themselves go to the import step alone.
+      HAS_SIGNING_CERT: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,11 +55,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Import signing certificate
-        if: env.SIGNING_CERTIFICATE_P12_BASE64 != ''
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
         run: scripts/import-signing-cert.sh
 
       - name: Warn about ad-hoc signing
-        if: env.SIGNING_CERTIFICATE_P12_BASE64 == ''
+        if: env.HAS_SIGNING_CERT != 'true'
         run: echo "::warning::SIGNING_CERTIFICATE_P12_BASE64 is not set. Building with an ad-hoc signature; users must grant the permission again after every update."
 
       - name: Install ripgrep (used by the audit)
